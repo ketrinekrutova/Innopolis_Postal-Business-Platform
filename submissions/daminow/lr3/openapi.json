@@ -1,0 +1,1398 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Управление возвратами",
+    "version": "1.1.0",
+    "description": "Проектный контракт трёх операций: создание, чтение и запрос отмены. Адрес example.org демонстрационный. Пороги и интервалы — учебные допущения. Правила доступа, интеграций и повторов: docs/integration.md и g-access-model.md."
+  },
+  "servers": [
+    {
+      "url": "https://returns.example.org"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/returns": {
+      "post": {
+        "summary": "Принять заявку на оформление одного возврата",
+        "operationId": "createReturn",
+        "description": "Организация определяется сервером из проверенного контекста. POST атомарно сохраняет Q.D→Q.H, квитанцию, ключ и outbox. HOLD выполняется фоновым обработчиком. Повторный ключ после проверки актуального доступа разрешается до повторной проверки срока котировки и изменившегося состояния. Проверяется О3, tenant и разрешённый филиал, единая связка отправление–договор–филиал–котировка. Tenant берётся только из проверенной связи субъекта. До 202 одна транзакция занимает лимит, проверяет уникальность активного (tenant_id, shipment_id), сохраняет Q.H, ключ, квитанцию и outbox. Новый ключ не обходит уникальность. UUID нормализуются в нижний регистр. Семантическое тело сравнивается независимо от порядка полей; значимые строки не обрезаются. Повтор принятого ключа проверяется до флага нового приёма. Флаг отсутствует или выключен — 503 для новой операции; ранее принятое обязательство исполняется. Версия пути /v1; совместимые необязательные поля ответа добавляются без смены пути, несовместимый контракт требует /v2. Квитанция хранится весь жизненный цикл и 90 дней после закрытия; после её удаления сохраняется запрет повторного использования ключа (409 IDEMPOTENCY_KEY_EXPIRED).",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "minLength": 36,
+              "maxLength": 36,
+              "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+            },
+            "description": "UUID клиента. Область: tenant_id + операция + ключ; точное повторение тела возвращает ту же квитанцию."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReturn"
+              },
+              "example": {
+                "shipment_id": "12345678901234",
+                "contract_id": "contract-demo",
+                "branch_id": "branch-demo",
+                "reason_code": "CUSTOMER_REQUEST",
+                "quote_id": "22222222-2222-4222-8222-222222222222"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Заявка и намерение обработки сохранены; возврат ещё не оформлен. Повтор возвращает первоначальную квитанцию.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                },
+                "example": {
+                  "return_id": "11111111-1111-4111-8111-111111111111",
+                  "accepted_at": "2026-11-02T17:00:00Z",
+                  "status_url": "/v1/returns/11111111-1111-4111-8111-111111111111",
+                  "poll_after_seconds": 5
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Location": {
+                "description": "Адрес чтения текущей заявки",
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "MISSING_IDEMPOTENCY_KEY, INVALID_IDEMPOTENCY_KEY или MALFORMED_JSON: исправить запрос без побочных эффектов.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED: обновить учётные данные.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Обязательный Bearer challenge.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer realm=\"returns\""
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN: нет права или связь с организацией отозвана.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND: связанный объект неизвестен или недоступен; его существование не раскрывается.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, IDEMPOTENCY_KEY_EXPIRED, DUPLICATE_RETURN, CONTEXT_MISMATCH, QUOTE_EXPIRED, LIMIT_EXCEEDED: автоматический повтор без изменения условий не нужен.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "IDEMPOTENCY_CONFLICT",
+                  "message": "Ключ уже связан с другим запросом.",
+                  "category": "CONFLICT",
+                  "retryable": false,
+                  "request_id": "req-demo-2"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR: исправить поля, автоматический повтор не нужен.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED: запрос не принят; повторить после Retry-After с тем же ключом.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "INGRESS_UNAVAILABLE или DEPENDENCY_DATA_INVALID: устойчивый приём не подтверждён; повторить с тем же ключом и телом после Retry-After. Новый ключ не создавать.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "INGRESS_UNAVAILABLE",
+                  "message": "Не удалось подтвердить приём заявки.",
+                  "category": "TEMPORARY",
+                  "retryable": true,
+                  "request_id": "req-demo-3"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: технический сбой; исход изменяющей операции уточняется повтором прежнего ключа.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "PAYLOAD_TOO_LARGE: исправить размер или Content-Type запроса.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "UNSUPPORTED_MEDIA_TYPE: исправить размер или Content-Type запроса.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Неописанный ответ: не считать операцию успешной; сохранить request_id. Повтор записи только с прежним ключом.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/returns/{return_id}": {
+      "get": {
+        "summary": "Прочитать заявку и отдельный денежный статус",
+        "operationId": "getReturn",
+        "parameters": [
+          {
+            "name": "return_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "minLength": 36,
+              "maxLength": 36,
+              "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Последние подтверждённые состояния. H/R/A/C/E могут требовать дальнейшего наблюдения.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnStatus"
+                },
+                "examples": {
+                  "available": {
+                    "value": {
+                      "return_id": "11111111-1111-4111-8111-111111111111",
+                      "state": "H",
+                      "version": 2,
+                      "updated_at": "2026-11-02T17:00:02Z",
+                      "financial_visibility": "AVAILABLE",
+                      "financial": {
+                        "state": "U",
+                        "version": 1,
+                        "updated_at": "2026-11-02T17:00:02Z",
+                        "quote": {
+                          "amount_minor": 12000,
+                          "currency": "RUB"
+                        }
+                      }
+                    }
+                  },
+                  "restricted": {
+                    "value": {
+                      "return_id": "11111111-1111-4111-8111-111111111111",
+                      "state": "H",
+                      "version": 2,
+                      "updated_at": "2026-11-02T17:00:02Z",
+                      "financial_visibility": "RESTRICTED"
+                    }
+                  },
+                  "pending": {
+                    "value": {
+                      "return_id": "11111111-1111-4111-8111-111111111111",
+                      "state": "H",
+                      "version": 2,
+                      "updated_at": "2026-11-02T17:00:02Z",
+                      "financial_visibility": "PENDING"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED: обновить учётные данные.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Обязательный Bearer challenge.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer realm=\"returns\""
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN: нет права или связь с организацией отозвана.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED: повторить тот же GET после Retry-After; Idempotency-Key для чтения не нужен.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "READ_UNAVAILABLE: чтение временно недоступно; состояние заявки этим не изменяется.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "READ_UNAVAILABLE",
+                  "message": "Состояние заявки временно недоступно.",
+                  "category": "TEMPORARY",
+                  "retryable": true,
+                  "request_id": "req-demo-3"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RETURN_NOT_FOUND: в разрешённой области такого возврата нет.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RETURN_ID: return_id должен быть UUID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: технический сбой; исход изменяющей операции уточняется повтором прежнего ключа.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Неописанный ответ: не считать операцию успешной; сохранить request_id. Повтор записи только с прежним ключом.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Право О2 разрешает карточку в области субъекта. Блок financial возвращается только при отдельном разрешении О7 на этот объект; problem не раскрывает защищённые финансовые детали. Ответы не кешируются. Поиск карточки выполняется внутри tenant_id и разрешённых филиалов; О7 проверяется отдельно для объекта. Новая карточка Q.H не объявляется Q.R; до подтверждения финансовой проекции возвращается PENDING без financial. GET не меняет состояние и не требует ключа; каждый повтор заново проверяет права. Версионирование /v1: необязательные новые поля допустимы; переименование, удаление и изменение обязательности требуют /v2."
+      }
+    },
+    "/v1/returns/{return_id}/cancellations": {
+      "post": {
+        "summary": "Принять запрос отмены до физического приёма",
+        "operationId": "requestCancellation",
+        "description": "О5: действующий оператор или отдельная программа с делегированным правом; возврат создан этим субъектом, принадлежит его tenant и разрешённому филиалу. Чужой и неизвестный объект не различаются. После текущей проверки права и области прежний ключ возвращает квитанцию независимо от последующих изменений состояния. Для нового ключа expected_version должна совпадать с Q.version: D→X, H/R→C; состояние и версия проверяются атомарно. C означает уже начатую отмену; A — приём уже состоялся; E требует разбора; S/X закрыты. 202 означает только устойчивый приём команды, а не подтверждённую отмену. Поздний доказанный приём ведёт C→A, освобождение не разрешено. Для H/R outbox сохраняется той же транзакцией; неприём и закрытие денег подтверждаются отдельно. Область ключа: tenant_id + requestCancellation + канонический UUID; отпечаток включает путь с return_id и тело. Тот же ключ для другого объекта или тела — 409. returns.accept_new не отключает отмену. Версия /v1; совместимые поля ответа допускаются, несовместимые изменения — только /v2. Квитанция хранится весь жизненный цикл и 90 дней после закрытия; после её удаления сохраняется запрет повторного использования ключа (409 IDEMPOTENCY_KEY_EXPIRED).",
+        "parameters": [
+          {
+            "name": "return_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "minLength": 36,
+              "maxLength": 36,
+              "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "minLength": 36,
+              "maxLength": 36,
+              "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+            },
+            "description": "UUID клиента. Область: tenant_id + операция + ключ; точное повторение тела возвращает ту же квитанцию."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancellationRequest"
+              },
+              "example": {
+                "expected_version": 3,
+                "reason_code": "CUSTOMER_REQUEST"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Команда отмены сохранена; конечный исход читается через GET карточки.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancellationReceipt"
+                },
+                "example": {
+                  "cancellation_id": "55555555-5555-4555-8555-555555555555",
+                  "return_id": "11111111-1111-4111-8111-111111111111",
+                  "accepted_at": "2026-11-16T12:00:00Z",
+                  "status_url": "/v1/returns/11111111-1111-4111-8111-111111111111",
+                  "poll_after_seconds": 5
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Location": {
+                "description": "Адрес чтения текущей заявки",
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "MISSING_IDEMPOTENCY_KEY, INVALID_RETURN_ID, INVALID_IDEMPOTENCY_KEY или MALFORMED_JSON: исправить синтаксис.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED: обновить учётные данные.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Обязательный Bearer challenge.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Bearer realm=\"returns\""
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN: нет права или связь с организацией отозвана.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "RETURN_NOT_FOUND: объект не существует или не входит в разрешённую область отмены.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "VERSION_CONFLICT, RETURN_ALREADY_ACCEPTED, RETURN_CLOSED, CANCELLATION_IN_PROGRESS, STATE_CONFLICT, IDEMPOTENCY_CONFLICT или IDEMPOTENCY_KEY_EXPIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "IDEMPOTENCY_CONFLICT",
+                  "message": "Ключ уже связан с другим запросом.",
+                  "category": "CONFLICT",
+                  "retryable": false,
+                  "request_id": "req-demo-2"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR: исправить поля, автоматический повтор не нужен.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED: запрос не принят; повторить после Retry-After с тем же ключом.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "INGRESS_UNAVAILABLE: приём команды не подтверждён; повторить тот же путь, ключ и тело.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "INGRESS_UNAVAILABLE",
+                  "message": "Не удалось подтвердить приём заявки.",
+                  "category": "TEMPORARY",
+                  "retryable": true,
+                  "request_id": "req-demo-3"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Целое число секунд до следующего запроса",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: технический сбой; исход изменяющей операции уточняется повтором прежнего ключа.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "PAYLOAD_TOO_LARGE: исправить размер или Content-Type запроса.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "UNSUPPORTED_MEDIA_TYPE: исправить размер или Content-Type запроса.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Неописанный ответ: не считать операцию успешной; сохранить request_id. Повтор записи только с прежним ключом.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Для любого ответа обязательно no-store: нельзя повторно выдать данные после смены субъекта или отзыва прав.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "CreateReturn": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "shipment_id": {
+            "type": "string",
+            "pattern": "^[0-9]{14}$",
+            "description": "Идентификатор прямого отправления, не число",
+            "minLength": 14,
+            "maxLength": 14
+          },
+          "contract_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": ".*\\S.*"
+          },
+          "branch_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": ".*\\S.*"
+          },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "CUSTOMER_REQUEST",
+              "WRONG_ITEM",
+              "DAMAGED"
+            ]
+          },
+          "quote_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Неистёкший расчёт тарифа, связанный с этим отправлением и организацией",
+            "minLength": 36,
+            "maxLength": 36,
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+          }
+        },
+        "required": [
+          "shipment_id",
+          "contract_id",
+          "branch_id",
+          "reason_code",
+          "quote_id"
+        ]
+      },
+      "Receipt": {
+        "type": "object",
+        "properties": {
+          "return_id": {
+            "type": "string",
+            "format": "uuid",
+            "minLength": 36,
+            "maxLength": 36,
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+          },
+          "accepted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status_url": {
+            "type": "string",
+            "format": "uri-reference"
+          },
+          "poll_after_seconds": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "return_id",
+          "accepted_at",
+          "status_url",
+          "poll_after_seconds"
+        ]
+      },
+      "ReturnStatus": {
+        "type": "object",
+        "properties": {
+          "return_id": {
+            "type": "string",
+            "format": "uuid",
+            "minLength": 36,
+            "maxLength": 36,
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "D",
+              "H",
+              "R",
+              "A",
+              "C",
+              "E",
+              "S",
+              "X"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Версия Q; не заменяет самостоятельную версию проекции F."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "problem": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "financial_visibility": {
+            "type": "string",
+            "enum": [
+              "AVAILABLE",
+              "PENDING",
+              "RESTRICTED"
+            ],
+            "description": "AVAILABLE: право О7 и подтверждённая проекция; PENDING: право есть, проекция ещё не получена; RESTRICTED: право О7 на объект отсутствует."
+          },
+          "financial": {
+            "$ref": "#/components/schemas/FinancialProjection"
+          }
+        },
+        "required": [
+          "return_id",
+          "state",
+          "version",
+          "updated_at",
+          "financial_visibility"
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "financial_visibility": {
+                "enum": [
+                  "AVAILABLE"
+                ]
+              }
+            },
+            "required": [
+              "financial"
+            ]
+          },
+          {
+            "properties": {
+              "financial_visibility": {
+                "enum": [
+                  "PENDING",
+                  "RESTRICTED"
+                ]
+              }
+            },
+            "not": {
+              "required": [
+                "financial"
+              ]
+            }
+          }
+        ]
+      },
+      "Money": {
+        "type": "object",
+        "properties": {
+          "amount_minor": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "RUB"
+            ]
+          }
+        },
+        "required": [
+          "amount_minor",
+          "currency"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Стабильный машинный код"
+          },
+          "message": {
+            "type": "string",
+            "description": "Текст для человека; меняется без новой версии"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "REQUEST",
+              "AUTH",
+              "CONFLICT",
+              "TEMPORARY"
+            ]
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "code"
+              ]
+            }
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "category",
+          "retryable",
+          "request_id"
+        ],
+        "description": "code — стабильный машинный код; message — текст человеку; category и retryable определяют действие. REQUEST/AUTH/CONFLICT требуют исправления запроса или условий; TEMPORARY — временная техническая проблема. request_id нужен для разбора."
+      },
+      "FinancialProjection": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "N",
+              "U",
+              "H",
+              "P",
+              "S",
+              "R",
+              "Z",
+              "J",
+              "B",
+              "E",
+              "K"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "quote": {
+            "$ref": "#/components/schemas/Money"
+          }
+        },
+        "required": [
+          "state",
+          "version",
+          "updated_at",
+          "quote"
+        ]
+      },
+      "CancellationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_version",
+          "reason_code"
+        ],
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807,
+            "description": "Версия Q из последнего GET; проверяется только для нового ключа."
+          },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "CUSTOMER_REQUEST",
+              "DUPLICATE_REQUEST",
+              "INCORRECT_DATA"
+            ]
+          }
+        }
+      },
+      "CancellationReceipt": {
+        "type": "object",
+        "properties": {
+          "return_id": {
+            "type": "string",
+            "format": "uuid",
+            "minLength": 36,
+            "maxLength": 36,
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+          },
+          "accepted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status_url": {
+            "type": "string",
+            "format": "uri-reference"
+          },
+          "poll_after_seconds": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "cancellation_id": {
+            "type": "string",
+            "format": "uuid",
+            "minLength": 36,
+            "maxLength": 36,
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+          }
+        },
+        "required": [
+          "return_id",
+          "accepted_at",
+          "status_url",
+          "poll_after_seconds",
+          "cancellation_id"
+        ]
+      }
+    }
+  }
+}
